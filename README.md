@@ -6,6 +6,16 @@ Studio's built-in "Select from video" only offers three auto-picked frames. Shor
 
 Works for **Shorts (9:16)** and **long-form (16:9)** videos.
 
+<p align="center">
+  <img src="docs/picker-short.png" alt="The picker open on a vertical Short: large preview, timestamp and frame readout, brightness and contrast sliders, and a filmstrip with the selected frame boxed" width="720">
+</p>
+
+<p align="center">
+  <img src="docs/picker-longform.png" alt="The picker open on a 16:9 long-form video, with the filmstrip adapting to wide frames" width="720">
+</p>
+
+<p align="center"><sub>Mockups with placeholder footage. The picker shows your own video.</sub></p>
+
 ## Features
 
 - **Filmstrip slider:** drag a selection box along a strip of frames, like the mobile picker.
