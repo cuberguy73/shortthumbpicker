@@ -1,12 +1,14 @@
 // ShortThumbPicker — YouTube Studio side.
 // Adds a "Pick any frame" button under the Thumbnail section. The picker loads
 // the video in a hidden-chrome YouTube embed at its best quality, lets you
-// scrub / frame-step, tweak brightness and contrast, then drops the full-res
-// frame into Studio's own thumbnail upload field. You still press Save.
+// scrub / frame-step, then optionally crop, adjust and add text (editor.js),
+// and drops the full-res result into Studio's own thumbnail upload field.
+// You still press Save.
 (() => {
   const EMBED_ORIGIN = 'https://www.youtube.com';
   const MAX_BYTES = 45 * 1024 * 1024; // desktop limit is 50MB; stay under it
   const BTN_ATTR = 'data-ytfp-btn';
+  const ED = window.__ytfpEditor;
 
   // ---------- helpers ----------
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -100,10 +102,14 @@
     * { box-sizing: border-box; }
     .ov { position:fixed; inset:0; z-index:2147483646; background:rgba(0,0,0,.72);
       display:flex; align-items:center; justify-content:center; font:14px Roboto, Arial, sans-serif; color:#f1f1f1; }
-    .panel { background:#212121; border-radius:12px; width:min(980px, 94vw); max-height:94vh; display:flex;
+    .panel { background:#212121; border-radius:12px; width:min(980px, 94vw); max-height:94vh;
+      transition:width .15s ease; display:flex;
       flex-direction:column; box-shadow:0 12px 48px rgba(0,0,0,.6); outline:none; overflow:hidden; }
     .hd { display:flex; align-items:center; justify-content:space-between; padding:14px 20px; border-bottom:1px solid #3a3a3a; }
     .hd h2 { margin:0; font-size:18px; font-weight:500; }
+    .panel.wide { width:min(1240px, 97vw); }
+    .panel.editing > .pk { display:none !important; }
+    .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#3ea6ff; margin-left:6px; vertical-align:middle; }
     .x { background:none; border:0; color:#aaa; font-size:22px; cursor:pointer; line-height:1; padding:4px 8px; }
     .x:hover { color:#fff; }
     .body { display:flex; gap:24px; padding:20px; min-height:0; }
@@ -154,8 +160,9 @@
     let info = null; // {duration,fps,width,height,quality}
     let frame = 0;
     let maxFrame = 0;
-    let bright = 100;
-    let contrast = 100;
+    let edit = null; // editor state: crop, adjustments, text layers (created once the video loads)
+    let edView = null; // mounted editor view, while the Edit step is open
+    let cachedShot = null; // { frame, bitmap } — the last full-res capture
     let stripUrls = [];
     let stripTimes = [];
     let pendingT = null;
@@ -212,14 +219,15 @@
     stepRow.querySelectorAll('button').forEach((b) => (b.disabled = true));
 
     const useBtn = el('button', { class: 'btn primary', type: 'button', text: 'Set as thumbnail', disabled: '' });
+    const editBtn = el('button', { class: 'btn', type: 'button', text: 'Edit…', title: 'Crop, zoom, adjust and add text', disabled: '' });
     const cancelBtn = el('button', { class: 'btn ghost', type: 'button', text: 'Cancel' });
     const statusTxt = el('div', { class: 'muted', text: '' });
 
     const panel = el('div', { class: 'panel', tabindex: '-1', role: 'dialog', 'aria-label': 'Pick any frame' },
-      el('div', { class: 'hd' }, el('h2', { text: 'Pick any frame' }), el('button', { class: 'x', type: 'button', text: '×', title: 'Close', onclick: close })),
-      el('div', { class: 'body' }, stage, side),
-      el('div', { class: 'tl' }, track, stepRow),
-      el('div', { class: 'ft' }, statusTxt, el('div', { class: 'row' }, cancelBtn, useBtn))
+      el('div', { class: 'hd pk' }, el('h2', { text: 'Pick any frame' }), el('button', { class: 'x', type: 'button', text: '×', title: 'Close', onclick: close })),
+      el('div', { class: 'body pk' }, stage, side),
+      el('div', { class: 'tl pk' }, track, stepRow),
+      el('div', { class: 'ft pk' }, statusTxt, el('div', { class: 'row' }, cancelBtn, editBtn, useBtn))
     );
     const ov = el('div', { class: 'ov' }, panel);
     root.append(ov);
@@ -241,10 +249,15 @@
     }
 
     function applyFilter() {
-      iframe.style.filter = `brightness(${bright}%) contrast(${contrast}%)`;
+      if (!edit) return;
+      iframe.style.filter = ED.filterCss(edit.adj);
       handle.style.filter = iframe.style.filter;
-      bVal.textContent = `${bright}%`;
-      cVal.textContent = `${contrast}%`;
+      bRange.value = edit.adj.brightness;
+      cRange.value = edit.adj.contrast;
+      bVal.textContent = `${edit.adj.brightness}%`;
+      cVal.textContent = `${edit.adj.contrast}%`;
+      // little dot on Edit… when crop/text/adjustments will be applied
+      editBtn.replaceChildren('Edit…', ED.hasEdits(edit) ? el('span', { class: 'dot', title: 'Edits will be applied' }) : '');
     }
 
     function handleWidth() {
@@ -323,6 +336,8 @@
     async function onReady(d) {
       clearTimeout(loadTimer);
       info = d;
+      edit = ED.createState(info.width, info.height);
+      applyFilter();
       maxFrame = Math.max(0, Math.floor(info.duration * info.fps) - 1);
       sizeStage(info.width / info.height);
       srcTxt.textContent = `Source ${info.width}×${info.height} · ${Math.round(info.fps * 100) / 100} fps`;
@@ -345,6 +360,7 @@
       if (closed) return;
       veil.classList.add('hide');
       useBtn.removeAttribute('disabled');
+      editBtn.removeAttribute('disabled');
       stepRow.querySelectorAll('button').forEach((b) => (b.disabled = false));
       render();
     }
@@ -387,18 +403,19 @@
       go(frameFromX(e.clientX));
     });
 
-    // ---- adjustments
-    bRange.addEventListener('input', () => { bright = +bRange.value; applyFilter(); });
-    cRange.addEventListener('input', () => { contrast = +cRange.value; applyFilter(); });
+    // ---- adjustments (shared with the editor)
+    bRange.addEventListener('input', () => { if (edit) { edit.adj.brightness = +bRange.value; applyFilter(); } });
+    cRange.addEventListener('input', () => { if (edit) { edit.adj.contrast = +cRange.value; applyFilter(); } });
     resetBtn.addEventListener('click', () => {
-      bright = contrast = 100;
-      bRange.value = cRange.value = '100';
+      if (!edit) return;
+      edit.adj.brightness = edit.adj.contrast = 100;
       applyFilter();
     });
 
     // ---- keyboard
     host.addEventListener('keydown', (e) => {
       e.stopPropagation();
+      if (edView) return edView.handleKey(e);
       if (e.key === 'Escape') return close();
       if (!info) return;
       if (e.target && e.target.type === 'range') return; // let sliders use arrows
@@ -410,56 +427,90 @@
       else if (e.key === 'Enter' && !useBtn.disabled) { e.preventDefault(); useFrame(); }
     });
     host.addEventListener('keyup', (e) => e.stopPropagation());
-    ov.addEventListener('mousedown', (e) => { if (e.target === ov) close(); });
+    ov.addEventListener('mousedown', (e) => { if (e.target === ov && !edView) close(); });
     cancelBtn.addEventListener('click', close);
     useBtn.addEventListener('click', useFrame);
+    editBtn.addEventListener('click', openEdit);
     const onResize = () => { if (info) { sizeStage(info.width / info.height); render(); } };
     window.addEventListener('resize', onResize);
 
-    // ---- set as thumbnail
+    // ---- full-resolution capture of the current frame (cached per frame)
+    async function grabFrame() {
+      while (inflight || pendingT != null) await new Promise((r) => setTimeout(r, 50));
+      if (cachedShot && cachedShot.frame === frame) return cachedShot.bitmap;
+      await send('seek', { t: frameToTime(frame) });
+      const shot = await send('capture', { mime: 'image/png' });
+      const bitmap = await createImageBitmap(shot.blob);
+      if (cachedShot) cachedShot.bitmap.close();
+      cachedShot = { frame, bitmap };
+      return bitmap;
+    }
+
+    // ---- Edit step
+    async function openEdit() {
+      if (!info || editBtn.disabled) return;
+      editBtn.setAttribute('disabled', '');
+      useBtn.setAttribute('disabled', '');
+      statusTxt.textContent = 'Grabbing the full-resolution frame…';
+      try {
+        const bitmap = await grabFrame();
+        if (closed) return;
+        statusTxt.textContent = '';
+        panel.classList.add('wide', 'editing');
+        edView = ED.mount(panel, {
+          bitmap,
+          state: edit,
+          onBack: closeEdit,
+          onClose: close,
+          onApply: () => setThumbnail(bitmap),
+        });
+      } catch (err) {
+        statusTxt.textContent = err.message;
+      } finally {
+        editBtn.removeAttribute('disabled');
+        useBtn.removeAttribute('disabled');
+      }
+    }
+
+    function closeEdit() {
+      if (!edView) return;
+      edView.destroy();
+      edView = null;
+      panel.classList.remove('wide', 'editing');
+      applyFilter();
+      render();
+      panel.focus();
+    }
+
+    // ---- set as thumbnail (crop, adjustments and text are always applied)
     async function useFrame() {
       if (!info || useBtn.disabled) return;
       useBtn.setAttribute('disabled', '');
       statusTxt.textContent = 'Grabbing the full-resolution frame…';
       try {
-        // make sure the player is sitting on the exact frame shown in the readout
-        while (inflight || pendingT != null) await new Promise((r) => setTimeout(r, 50));
-        const t = frameToTime(frame);
-        await send('seek', { t });
-        const shot = await send('capture', { mime: 'image/png' });
-        const bmp = await createImageBitmap(shot.blob);
-        const c = document.createElement('canvas');
-        c.width = bmp.width;
-        c.height = bmp.height;
-        const g = c.getContext('2d');
-        g.filter = `brightness(${bright}%) contrast(${contrast}%)`;
-        g.drawImage(bmp, 0, 0);
-        bmp.close();
-
-        let q = 0.95;
-        let blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
-        while (blob.size > MAX_BYTES && q > 0.55) {
-          q -= 0.1;
-          blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
-        }
-
-        const input = findFileInput(editor);
-        if (!input) throw new Error("Couldn't find Studio's thumbnail upload field on this page.");
-        const name = `${videoId}_${fmtTime(t).replace(':', 'm').replace('.', 's')}.jpg`;
-        const file = new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() });
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        input.files = dt.files;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-
-        close();
-        editor.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        toast(`Thumbnail set from ${fmtTime(t)} (${c.width}×${c.height}). Click Save to keep it.`);
+        await setThumbnail(await grabFrame());
       } catch (err) {
         statusTxt.textContent = err.message;
         useBtn.removeAttribute('disabled');
       }
+    }
+
+    async function setThumbnail(bitmap) {
+      const t = frameToTime(frame);
+      const out = await ED.exportBlob(bitmap, edit, MAX_BYTES);
+      const input = findFileInput(editor);
+      if (!input) throw new Error("Couldn't find Studio's thumbnail upload field on this page.");
+      const name = `${videoId}_${fmtTime(t).replace(':', 'm').replace('.', 's')}.jpg`;
+      const file = new File([out.blob], name, { type: 'image/jpeg', lastModified: Date.now() });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+
+      close();
+      editor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast(`Thumbnail set from ${fmtTime(t)} (${out.width}×${out.height}). Click Save to keep it.`);
     }
 
     function close() {
@@ -471,6 +522,8 @@
       waiters.forEach((w) => w.reject(new Error('closed')));
       waiters.clear();
       stripUrls.forEach((u) => u && URL.revokeObjectURL(u));
+      if (edView) { edView.destroy(); edView = null; }
+      if (cachedShot) { cachedShot.bitmap.close(); cachedShot = null; }
       host.remove();
     }
   }

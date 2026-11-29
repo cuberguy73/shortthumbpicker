@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ShortThumbPicker",
-  "version": "1.0.0",
-  "description": "Pick any frame of your Short or video in YouTube Studio and set it as the thumbnail, like the mobile app.",
+  "version": "1.1.0",
+  "description": "Pick any frame of your Short or video in YouTube Studio, crop it, add text, and set it as the thumbnail.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -12,7 +12,7 @@
   "content_scripts": [
     {
       "matches": ["https://studio.youtube.com/*"],
-      "js": ["studio.js"],
+      "js": ["editor.js", "studio.js"],
       "run_at": "document_idle"
     },
     {
